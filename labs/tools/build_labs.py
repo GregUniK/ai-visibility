@@ -23,7 +23,11 @@ template.html at upstream commit 0202dea, 2026-07-16). What changed:
     searches ChatGPT and Gemini ran for each prompt
     (GET /brands/:id/prompts/:promptId/fanout-queries, not in the public docs);
   - data notes for the page: archived prompts, runs with a missing model,
-    prompts at the 100-run history cap, failed endpoints.
+    prompts at the 100-run history cap, failed endpoints;
+  - the 30-day verdict ("did the score really move?", GET /brands/:id/what-moved)
+    and the citing sites and cited pages with owner, status and the brand-vs-
+    competitor split (MCP tools list_top_sources / list_cited_urls: three more
+    calls per brand; a failure costs that section, never the report).
 
 Usage:
   python labs/tools/build_labs.py --live --all
@@ -50,6 +54,8 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 BASE_URL = os.environ.get("AIV_API_BASE") or "https://www.aipeekaboo.com/api/v1"
+# The citing domains and cited pages are only served by the MCP endpoint (the REST API has none).
+MCP_URL = os.environ.get("AIV_MCP_URL") or "https://www.aipeekaboo.com/api/mcp"
 TOOLS = pathlib.Path(__file__).resolve().parent
 LABS_DIR = TOOLS.parent
 TEMPLATE = TOOLS / "template.html"
@@ -61,11 +67,61 @@ REFRESH_GROUPS = ("mon", "thu")
 # ─── API clients ──────────────────────────────────────────────────────────────
 
 class ApiError(RuntimeError):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status  # the HTTP status when there was one
+
+
+class InsightUnavailable(ApiError):
+    """The tracker has nothing to show for this brand yet. Not a failure."""
+
+
+def parse_mcp_tool_body(body):
+    """The JSON a tools/call answered, from its server-sent-event (or plain JSON) body.
+    Raises the tool's own message as an ApiError; "this brand has nothing yet" is InsightUnavailable."""
+    rpc = None
+    # A stream may carry notifications before the answer: read each event, keep the one with the result.
+    events = [e for e in re.split(r"\r?\n\r?\n", body) if e.strip()]
+    for ev in events:
+        data = [ln[5:].strip() for ln in ev.splitlines() if ln.startswith("data:")]
+        if not data:
+            continue
+        try:
+            msg = json.loads("\n".join(data))
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and ("result" in msg or "error" in msg):
+            rpc = msg
+    if rpc is None:  # not an event stream: a plain JSON answer
+        try:
+            rpc = json.loads(body.strip())
+        except ValueError:
+            raise ApiError("the tracker's tool server answered something that is not JSON") from None
+    if not isinstance(rpc, dict):
+        raise ApiError("the tracker's tool server answered something unexpected")
+    if rpc.get("error"):
+        msg = rpc["error"].get("message") if isinstance(rpc["error"], dict) else None
+        raise ApiError(f"the tracker's tool server refused the call: {msg or 'no message'}")
+    result = rpc.get("result") if isinstance(rpc.get("result"), dict) else {}
+    content = result.get("content") if isinstance(result.get("content"), list) else []
+    text = next((c.get("text") for c in content if isinstance(c, dict) and c.get("type") == "text"), None)
+    if text is None and content and isinstance(content[0], dict):
+        text = content[0].get("text")
+    if not isinstance(text, str):
+        raise ApiError("the tracker's tool server answered without a result")
+    if result.get("isError"):
+        # Only wording tied to the brand: "not enabled" alone would also hide a key or plan problem.
+        if re.search(r"brand.{0,40}not found|no (analysis|data)\b|(analysis|tracking) (is )?not enabled|not enabled for (this )?brand", text, re.I):
+            raise InsightUnavailable(text[:200])
+        raise ApiError(f"tool error: {text[:200]}")
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise ApiError("the tool's answer is not JSON") from None
 
 
 class TrackerAPI:
-    """GET client with one pace shared by every thread: the API counts each call."""
+    """Client with one pace shared by every thread: the API counts each call (REST and tool calls alike)."""
 
     def __init__(self, api_key, min_interval=MIN_INTERVAL, retries=5, timeout=60):
         import requests  # imported here so the tests run without it
@@ -86,13 +142,13 @@ class TrackerAPI:
             self._last = time.time()
             self.calls += 1
 
-    def get(self, path, params=None):
+    def _send(self, label, send):
+        """One paced request with the retry rules (network blip, 429, 5xx); returns the 2xx response."""
         last = "no attempt"
         for attempt in range(self.retries):
             self._pace()
             try:
-                resp = self._session.get(BASE_URL + path, params=params, timeout=self.timeout,
-                                         headers={"X-API-Key": self.api_key})
+                resp = send()
             except Exception as e:  # network blip: back off and retry
                 last = f"{type(e).__name__}: {e}"
                 time.sleep(2 * (attempt + 1))
@@ -109,12 +165,29 @@ class TrackerAPI:
                 time.sleep(2 * (attempt + 1))
                 continue
             if resp.status_code >= 400:
-                raise ApiError(f"GET {path} -> HTTP {resp.status_code}: {resp.text[:200]}")
-            try:
-                return resp.json()
-            except ValueError:
-                raise ApiError(f"GET {path} -> HTTP {resp.status_code} but not JSON: {resp.text[:120]}")
-        raise ApiError(f"GET {path} failed after {self.retries} attempts ({last})")
+                raise ApiError(f"{label} -> HTTP {resp.status_code}: {resp.text[:200]}", status=resp.status_code)
+            return resp
+        raise ApiError(f"{label} failed after {self.retries} attempts ({last})")
+
+    def get(self, path, params=None):
+        resp = self._send(f"GET {path}", lambda: self._session.get(
+            BASE_URL + path, params=params, timeout=self.timeout, headers={"X-API-Key": self.api_key}))
+        try:
+            return resp.json()
+        except ValueError:
+            raise ApiError(f"GET {path} -> HTTP {resp.status_code} but not JSON: {resp.text[:120]}")
+
+    def mcp_tool(self, name, args):
+        """One MCP tool call (stateless: no initialize needed). It answers as a server-sent event and
+        authenticates with a Bearer header, not X-API-Key."""
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": name, "arguments": args}})
+        resp = self._send(f"MCP {name}", lambda: self._session.post(
+            MCP_URL, data=body, timeout=self.timeout,
+            headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                     "Authorization": f"Bearer {self.api_key}"}))
+        # The event stream names no charset, so requests would guess Latin-1 and garble every accent.
+        return parse_mcp_tool_body(resp.content.decode("utf-8", errors="replace"))
 
 
 class FixtureAPI:
@@ -130,22 +203,34 @@ class FixtureAPI:
         (re.compile(r"^/brands/[^/]+/competitors$"), "competitors.json"),
         (re.compile(r"^/brands/[^/]+/categories$"), "categories.json"),
         (re.compile(r"^/brands/[^/]+/snapshot$"), "snapshot.json"),
+        (re.compile(r"^/brands/[^/]+/what-moved$"), "what-moved.json"),
     ]
+    # MCP tool -> the saved answer (the tool's own JSON, as parse_mcp_tool_body returns it)
+    MCP_FILES = {"list_top_sources": "top-sources.json", "list_cited_urls": "cited-urls.json"}
 
     def __init__(self, folder):
         self.folder = pathlib.Path(folder)
         self.calls = 0
+
+    def _load(self, name):
+        f = self.folder / name
+        if not f.exists():
+            raise ApiError(f"fixture missing: {f.name}")
+        return json.loads(f.read_text(encoding="utf-8"))
 
     def get(self, path, params=None):
         self.calls += 1
         for pattern, name in self.ROUTES:
             m = pattern.match(path)
             if m:
-                f = self.folder / name.format(*m.groups())
-                if not f.exists():
-                    raise ApiError(f"fixture missing: {f.name}")
-                return json.loads(f.read_text(encoding="utf-8"))
+                return self._load(name.format(*m.groups()))
         raise ApiError(f"no fixture route for {path}")
+
+    def mcp_tool(self, name, args):
+        self.calls += 1
+        if name not in self.MCP_FILES:
+            raise ApiError(f"no fixture for tool {name}")
+        return self._load(self.MCP_FILES[name])
 
 
 # ─── Classification helpers (verbatim from upstream build_fast.py) ────────────
@@ -671,6 +756,182 @@ def fetch_official(api, brand_id):
     return out, failed
 
 
+# ─── 30-day verdict and citation details ───────────────────────────────
+
+INSIGHT_DAYS = 30
+INSIGHT_LIMIT = 100  # the tools' own maximum
+WHAT_MOVED_LABELS = ("real_change", "normal_swing", "measurement_change", "platform_shift", "not_enough_data")
+SOURCE_STATUSES = ("WIN", "GAP", "NEW", "EVEN")
+SOURCE_OWNERS = ("you", "competitor", "thirdParty")
+# The tracker's name never reaches a page: free text from its answers is scrubbed, and a row whose
+# own domain or URL carries the name is left out.
+VENDOR_RE = re.compile(r"p[\W_]*e[\W_]*e[\W_]*k[\W_]*a[\W_]*b[\W_]*o[\W_]*o", re.I)  # any spacing or punctuation between letters
+
+
+def _strip_vendor(s):
+    return VENDOR_RE.sub("", s) if VENDOR_RE.search(s) else s
+
+
+def _o(v):
+    return v if isinstance(v, dict) else None
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf") else None
+
+
+def _str(v):
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def _txt(v):
+    s = _str(v)
+    return (re.sub(r"\s{2,}", " ", _strip_vendor(s)).strip() or None) if s else None
+
+
+def _day(v):
+    s = _str(v)
+    return s if s and re.fullmatch(r"\d{4}-\d{2}-\d{2}", s) else None
+
+
+def _period(v):
+    o = _o(v) or {}
+    a, b = _day(o.get("from")), _day(o.get("to"))
+    return {"from": a, "to": b} if a and b else None
+
+
+def _window(v):
+    p = _period(v)
+    days = _num((_o(v) or {}).get("days"))
+    return {**p, "days": days} if p and days is not None else None
+
+
+def _what_moved_row(v):
+    o = _o(v)
+    if not o:
+        return None
+    scope = o.get("scope") if o.get("scope") in ("headline", "engine") else None
+    name = _txt(o.get("name"))
+    if not scope or not name:
+        return None
+    return {"scope": scope, "name": name, "aiModel": _str(o.get("aiModel")),
+            "label": o.get("label") if o.get("label") in WHAT_MOVED_LABELS else None,
+            "previous": _num(o.get("previous")), "current": _num(o.get("current")), "change": _num(o.get("change"))}
+
+
+def parse_what_moved(raw):
+    """What the page shows of GET /brands/:id/what-moved: both periods, the overall row and one row per
+    AI. The tracker's own sentences are not kept: the page words each verdict itself. None when the
+    answer lacks a period or the overall row."""
+    o = _o(raw)
+    if not o:
+        return None
+    current, previous = _period(o.get("current")), _period(o.get("previous"))
+    rows = [r for r in (_what_moved_row(x) for x in (o.get("rows") if isinstance(o.get("rows"), list) else [])) if r]
+    overall = next((r for r in rows if r["scope"] == "headline"), None)
+    if not (current and previous and overall):
+        return None
+    return {"current": current, "previous": previous, "overall": overall,
+            "engines": [r for r in rows if r["scope"] == "engine"]}
+
+
+def _domain_of(s):
+    return (s or "").strip().lower()
+
+
+def parse_top_sources(raw):
+    """The citing domains: site type, owner, WIN/GAP status and the brand-vs-competitor split."""
+    o = _o(raw)
+    if not o or not isinstance(o.get("sources"), list):
+        return None
+    totals = _o(o.get("totals")) or {}
+    sources = []
+    for item in o["sources"]:
+        s = _o(item)
+        domain = _domain_of(_str(s.get("domain"))) if s else ""
+        if not domain or VENDOR_RE.search(domain):
+            continue
+        sources.append({"domain": domain, "citations": _num(s.get("citationCount")),
+                        "status": s.get("status") if s.get("status") in SOURCE_STATUSES else None,
+                        "ownership": s.get("ownership") if s.get("ownership") in SOURCE_OWNERS else None,
+                        "domainType": _txt(s.get("domainType")),
+                        "brandCitations": _num(s.get("brandCitations")),
+                        "competitorCitations": _num(s.get("competitorCitations"))})
+    return {"window": _window(o.get("window")), "totalDomains": _num(totals.get("totalDomains")),
+            "gapCount": _num(totals.get("gapCount")), "sources": sources}
+
+
+def _http_url(v):
+    s = _str(v)
+    if not s or len(s) > 2000:
+        return None
+    try:
+        p = urlparse(s)
+    except ValueError:
+        return None
+    return s if p.scheme in ("http", "https") and p.netloc else None
+
+
+def parse_cited_urls(raw):
+    """The cited pages, with how their citations split between the brand and its competitors."""
+    o = _o(raw)
+    if not o or not isinstance(o.get("urls"), list):
+        return None
+    totals = _o(o.get("totals")) or {}
+    urls = []
+    for item in o["urls"]:
+        u = _o(item)
+        url = _http_url(u.get("url")) if u else None
+        if not url or VENDOR_RE.search(url):
+            continue
+        domain = _domain_of(_str(u.get("domain")) or urlparse(url).hostname)
+        if VENDOR_RE.search(domain):
+            continue
+        title = _txt(u.get("title"))
+        urls.append({"url": url, "domain": domain,
+                     "title": title[:300] if title else None, "domainType": _txt(u.get("domainType")),
+                     "citations": _num(u.get("citationCount")), "brandCitations": _num(u.get("brandCitations")),
+                     "competitorCitations": _num(u.get("competitorCitations")),
+                     "models": [m for m in (u.get("models") if isinstance(u.get("models"), list) else [])
+                                if isinstance(m, str) and not VENDOR_RE.search(m)]})
+    return {"window": _window(o.get("window")), "totalUrls": _num(totals.get("totalUrls")), "urls": urls}
+
+
+def fetch_insights(api, brand_id):
+    """Three more calls per brand: did the score really move, and which sites and pages the AIs cite.
+    A failure costs a section, never the report. A brand the tracker has nothing for yet (a 404 from the
+    what-moved route, or a tool saying so) just has no section. A 404 from the tool server itself is a
+    failure: it would mean the endpoint moved, for every brand."""
+    jobs = [
+        ("whatMoved", "what moved",
+         lambda: (_o(api.get(f"/brands/{brand_id}/what-moved", {"days": INSIGHT_DAYS})) or {}).get("data"),
+         parse_what_moved, True),
+        ("topSources", "citing sites",
+         lambda: api.mcp_tool("list_top_sources", {"brandId": brand_id, "days": INSIGHT_DAYS, "limit": INSIGHT_LIMIT}),
+         parse_top_sources, False),
+        ("citedUrls", "cited pages",
+         lambda: api.mcp_tool("list_cited_urls", {"brandId": brand_id, "days": INSIGHT_DAYS, "limit": INSIGHT_LIMIT}),
+         parse_cited_urls, False),
+    ]
+    out, failed = {}, []
+    for key, label, read, parse, missing_ok in jobs:
+        out[key] = None
+        try:
+            doc = parse(read())
+            if doc is None:
+                raise ApiError("the answer has an unexpected shape")
+            out[key] = doc
+        except InsightUnavailable:
+            pass
+        except ApiError as e:
+            if missing_ok and e.status == 404:
+                print(f"    note: no {label} for this brand yet ({e})", flush=True)
+                continue
+            print(f"    warning: {label}: {e}", flush=True)
+            failed.append(label)
+    return out, failed
+
+
 # Words that don't identify a company: markets, legal forms, the sector itself.
 GENERIC_NAME_WORDS = {
     "portugal", "pt", "españa", "espana", "spain", "es", "online", "sa", "group", "grupo",
@@ -934,7 +1195,9 @@ def build_report(cfg, api, out_path, template_path=TEMPLATE, live=False):
         print(f"\n== {name}", flush=True)
         print("  official scores...", flush=True)
         official, failed = fetch_official(api, b["id"])
-        api_list = [c for c in ((official.get("competitors") or {}).get("competitors") or []) if c.get("name")]
+        print("  30-day verdict and citation details...", flush=True)
+        insights, failed_insights = fetch_insights(api, b["id"])
+        api_list =[c for c in ((official.get("competitors") or {}).get("competitors") or []) if c.get("name")]
         data = process_brand(api, b, [c["name"] for c in api_list],
                              {c["id"]: c["name"] for c in api_list if c.get("id")})
         raw_prompts = data["raw_history"]["prompts"]
@@ -964,6 +1227,7 @@ def build_report(cfg, api, out_path, template_path=TEMPLATE, live=False):
         LABS[key] = {
             "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
             "official": official,
+            "insights": insights,
             "tracked": tracked,
             "aliases": data["aliases"],
             "fanout": {
@@ -983,6 +1247,7 @@ def build_report(cfg, api, out_path, template_path=TEMPLATE, live=False):
                 "capped": data["capped"],
                 "failedPrompts": data["failed"],
                 "failedEndpoints": failed,
+                "failedInsights": failed_insights,
             },
         }
 

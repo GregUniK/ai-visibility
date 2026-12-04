@@ -294,6 +294,30 @@ tr.dom-row-open .dom-chev{transform:rotate(180deg)}
 .sb-name{display:flex;align-items:center;gap:7px}
 .sb-name img{width:16px;height:16px;border-radius:3px;border:1px solid var(--border)}
 .chg-up{color:var(--good)}.chg-down{color:var(--bad)}
+/* 30-day verdict + citation details */
+.vd-badge{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11.5px;font-weight:600;white-space:nowrap}
+.vd-slate{background:var(--surface2);color:var(--ink3)}.vd-blue{background:var(--v-bg);color:var(--v-text)}
+.vd-green{background:var(--good-bg);color:var(--good)}.vd-red{background:var(--bad-bg);color:var(--bad)}
+.vd-amber{background:var(--warn-bg);color:var(--warn)}
+.vd-main{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}
+.vd-num{font-size:28px;font-weight:700;line-height:1;color:var(--ink)}
+.vd-num small,.vd-chip-num small{font-size:12.5px;font-weight:500;color:var(--ink3)}
+.vd-sentence{margin-top:8px;font-size:13px;color:var(--ink2)}
+.vd-engines{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:14px}
+.vd-chip{border:1px solid var(--border);border-radius:9px;padding:9px 12px;background:var(--surface);min-width:0}
+.vd-chip-name{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--ink2)}
+.vd-chip-name img{width:14px;height:14px;border-radius:3px}
+.vd-chip-num{margin:4px 0 6px;font-size:18px;font-weight:700;color:var(--ink)}
+.vd-foot{margin-top:12px;font-size:11.5px;color:var(--ink4)}
+.ci-cell{white-space:nowrap;font-size:12px;color:var(--ink3)}
+.dom-table.has-ins{min-width:700px}
+.dom-table.has-ins th,.dom-table.has-ins td{padding-left:7px;padding-right:7px}
+.ci-cell.wrap{white-space:normal;min-width:5.5rem}
+.cp-table{min-width:640px}
+.cp-page{max-width:32rem;white-space:normal}
+.cp-page a{color:var(--ink2);text-decoration:none;word-break:break-word}.cp-page a:hover{color:var(--v);text-decoration:underline}
+.cp-sub{font-size:11.5px;color:var(--ink4);word-break:break-all}
+.cp-model{width:16px;height:16px;border-radius:3px;margin-right:5px;vertical-align:middle}
 .fo-num{font-size:30px;font-weight:700;line-height:1;color:var(--ink)}
 .fo-cov{display:grid;grid-template-columns:1fr 1.6fr;gap:22px;align-items:start}
 .fo-runs{width:100%;border-collapse:collapse;font-size:12px}
@@ -741,7 +765,7 @@ function setTimeRange(range,btn){
   renderAll();
 }
 
-function setBrand(b,btn){currentBrand=b;sortCol='visibility';sortDir='desc';topicFilter='all';foType='all';foText='';foShowAll=false;foPick='';['prompt','visibility','position','sentiment','competitors'].forEach(function(c){var arr=document.getElementById('sa-'+c);var th=document.getElementById('th-'+c);if(!arr||!th)return;if(c==='visibility'){th.classList.add('sorted');arr.classList.add('sorted');arr.innerHTML='&#8595;';}else{th.classList.remove('sorted');arr.classList.remove('sorted');arr.innerHTML='&#8597;';}});document.querySelectorAll('.bt-btn').forEach(x=>x.classList.remove('active'));btn.classList.add('active');_compCitsCache={};_rebuildTopicMenu();_applyTimeRange();renderAll();}
+function setBrand(b,btn){currentBrand=b;citPagesAll=false;sortCol='visibility';sortDir='desc';topicFilter='all';foType='all';foText='';foShowAll=false;foPick='';['prompt','visibility','position','sentiment','competitors'].forEach(function(c){var arr=document.getElementById('sa-'+c);var th=document.getElementById('th-'+c);if(!arr||!th)return;if(c==='visibility'){th.classList.add('sorted');arr.classList.add('sorted');arr.innerHTML='&#8595;';}else{th.classList.remove('sorted');arr.classList.remove('sorted');arr.innerHTML='&#8597;';}});document.querySelectorAll('.bt-btn').forEach(x=>x.classList.remove('active'));btn.classList.add('active');_compCitsCache={};_rebuildTopicMenu();_applyTimeRange();renderAll();}
 /* ── Filter dropdown helpers ─────────────────────────────────────────────── */
 var _fltDdOpen=null;
 function toggleFltDd(ddId,menuId,triggerId){
@@ -1066,7 +1090,7 @@ function renderOverview(){
   var dtCard='<div class="cc"><div class="cc-head"><div><div class="cc-title">Page Type Distribution</div><div class="cc-sub">structure of pages AI models cite most</div></div></div>'+_donutBody('ov-dt',dtData.length)+'</div>';
   var domCard='<div class="cc"><div class="cc-head"><div><div class="cc-title">Top Cited Domains</div><div class="cc-sub">leading citation sources</div></div></div><div class="cc-body"><div class="ov-bar-wrap">'+(domItems.length?ovBars(domItems,domMax,'ov-violet'):'<p style="color:var(--ink4);font-size:12px;padding:6px 0">No citations for these filters.</p>')+'</div></div></div>';
   function _row(a,b){return '<div class="two-col" style="margin-bottom:14px">'+a+b+'</div>';}
-  document.getElementById('ovContent').innerHTML=_labsCardsHtml()+
+  document.getElementById('ovContent').innerHTML=_labsCardsHtml()+_verdictHtml()+
     _row(visCard,compCard)+
     (_split?_row(alsoCard,covCard)+_row(sentCard,ctCard)+_row(dtCard,domCard)
            :_row(sentCard,covCard)+_row(ctCard,dtCard)+'<div style="margin-bottom:14px">'+domCard+'</div>');
@@ -1762,15 +1786,17 @@ function renderCitations(){
   var dtBars=_barRows(c.domainTypes,tdt);
   var ctBars=_barRows(c.contentTypes.slice(0,10),tct);
   var chevSvg='<svg class="dom-chev" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 1l4 4 4-4"/></svg>';
+  var _src=_sourceMap(),_hasIns=Object.keys(_src).length>0;
   var domRows=c.topDomains.slice(0,20).map(function(d,i){
+    var ins=_hasIns?_src[_siteKey(d.domain)]:null;
     var t=DCAT&&DCAT[d.domain]?DCAT[d.domain]:'AI/SaaS Blog';
     var panelId='dup-'+currentBrand+'-'+i;
     var hasUrls=DURL[bk]&&DURL[bk][d.domain]&&DURL[bk][d.domain].length>0;
     var domCell=hasUrls
       ?'<td onclick="toggleDomRow(\''+panelId+'\',\''+d.domain+'\',\''+bk+'\')" class="dom-row-clickable" style="display:flex;align-items:center">'+chevSvg+'<img class="dom-fav" src="'+fav(d.domain)+'" onerror="this.style.display=\'none\'" style="margin-right:5px"><b>'+d.domain+'</b></td>'
       :'<td style="display:flex;align-items:center"><img class="dom-fav" src="'+fav(d.domain)+'" onerror="this.style.display=\'none\'" style="margin-right:5px"><b>'+d.domain+'</b></td>';
-    return '<tr id="tr-'+panelId+'"><td style="color:var(--ink4);font-size:12px;width:24px">'+(i+1)+'</td>'+domCell+'<td><span class="type-badge">'+t+'</span></td><td style="text-align:right;font-weight:600;color:var(--v)">'+d.count+'</td></tr>'+
-      '<tr class="dom-expand-row"><td colspan="4"><div class="dom-url-panel" id="'+panelId+'"></div></td></tr>';
+    return '<tr id="tr-'+panelId+'"><td style="color:var(--ink4);font-size:12px;width:24px">'+(i+1)+'</td>'+domCell+'<td><span class="type-badge">'+t+'</span></td><td style="text-align:right;font-weight:600;color:var(--v)">'+d.count+'</td>'+_insCells(ins,_hasIns)+'</tr>'+
+      '<tr class="dom-expand-row"><td colspan="'+(_hasIns?8:4)+'"><div class="dom-url-panel" id="'+panelId+'"></div></td></tr>';
   }).join('');
   var ltRows=(c.topListicles||[]).slice(0,8).map(function(l){
     return '<tr><td><img class="dom-fav" src="'+fav(l.domain)+'" onerror="this.style.display=\'none\'"><b>'+l.domain+'</b></td><td style="font-size:12px;color:var(--ink3)">'+esc(l.title.slice(0,62))+'</td><td style="text-align:right;font-weight:600;color:var(--v)">'+l.count+'x</td></tr>';
@@ -1782,8 +1808,9 @@ function renderCitations(){
       '<div class="cc"><div class="cc-head"><div class="cc-title">Content Type</div><div class="cc-sub">how AI sources are classified</div></div><div class="cc-body">'+ctBars+'</div></div>'+
     '</div>'+
     '<div class="cc"><div class="cc-head"><div class="cc-title">Top 20 Cited Domains</div><div class="cc-sub">'+(c.uniqueDomains||'')+' unique domains'+(activeModel!=='all'?' for '+(MODEL_META[activeModel]||{label:activeModel}).label:'')+(intentFilter!=='all'?' &middot; '+_intentLabel(intentFilter)+' intent':'')+(topicFilter!=='all'?' &middot; '+esc(topicFilter)+' topic':'')+'</div></div>'+
-      '<div class="cc-body np"><table class="dom-table"><thead><tr><th>#</th><th>Domain</th><th>Domain Type</th><th style="text-align:right">Citations</th></tr></thead><tbody>'+domRows+'</tbody></table></div>'+
-    '</div>'+
+      '<div class="cc-body np'+(_hasIns?' sb-wrap':'')+'"><table class="dom-table'+(_hasIns?' has-ins':'')+'"><thead><tr><th>#</th><th>Domain</th><th>Domain Type</th><th style="text-align:right">Citations</th>'+(_hasIns?_INS_HEAD:'')+'</tr></thead><tbody>'+domRows+'</tbody></table></div>'+
+      (_hasIns?'<div class="vd-foot" style="padding:0 18px 12px">Owner, Site type, Status and Brand / competitors come from the last 30 days and ignore the filters above. A dash means this site is not in the tracker’s list for that period.</div>':'')+
+    '</div>'+_citedPagesHtml()+
     (ltRows?'<div class="cc"><div class="cc-head"><div class="cc-title">Top Listicle Articles</div><div class="cc-sub">highest-priority inclusion targets</div></div><div class="cc-body np"><table class="dom-table"><thead><tr><th>Domain</th><th>Article</th><th style="text-align:right">Cited</th></tr></thead><tbody>'+ltRows+'</tbody></table></div></div>':'');
 }
 /* ══ labs additions ═══════════════════════════════════════════════════════════
@@ -1831,6 +1858,7 @@ function renderLabsNotes(){
   });
   (n.capped||[]).length&&items.push(n.capped.length+' prompt'+(n.capped.length>1?'s have':' has')+' reached the 100-run history limit, so their oldest runs are missing.');
   (n.failedPrompts||[]).length&&items.push(n.failedPrompts.length+' prompt'+(n.failedPrompts.length>1?'s':'')+' could not be loaded and show no runs.');
+  (n.failedInsights||[]).length&&items.push('Could not load: '+n.failedInsights.map(esc).join(', ')+'. Those sections are hidden until the next refresh.');
   (n.failedEndpoints||[]).length&&items.push('No data was returned for: '+n.failedEndpoints.map(esc).join(', ')+'. Cards that need that data are hidden; the trend chart falls back to the report’s mention rates.');
   if((fo.errors||[]).length)items.push('Fan-out searches could not be loaded for '+fo.errors.length+' of '+(fo.prompts||'?')+' prompts, so the Fan-out tab is incomplete.');
   if((fo.truncated||[]).length)items.push('Fan-out searches were cut short for '+fo.truncated.length+' prompt'+(fo.truncated.length>1?'s':'')+'.');
@@ -1878,6 +1906,79 @@ function _scoreboardHtml(){
   var w=cp.metricsWindow?_fmtShort(cp.metricsWindow.from)+' to '+_fmtDate(cp.metricsWindow.to):'last 90 days';
   return '<div class="cc"><div class="cc-head"><div><div class="cc-title">Tracked competitors</div><div class="cc-sub">Visibility, sentiment and position: '+w+' · latest run and change: the visibility score of the most recent run · the filters above don’t change this table</div></div></div>'+
     '<div class="cc-body np sb-wrap"><table class="sb-table"><thead><tr><th>#</th><th>Brand</th><th>Visibility (90 days)</th><th>Latest run</th><th>Change</th><th>Positive sentiment</th><th>Avg position</th><th>Monthly visits</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+}
+
+/* ── 30-day verdict ("did the score really move?") and citation details ────────
+   LABS[brand].insights is the tracker's own last 30 days: the model, intent and topic filters don't change it,
+   and each verdict is worded here, one fixed sentence per label, never with the tracker's own text. */
+var VD_TITLE={real_change:'Real change',normal_swing:'Normal swing',measurement_change:'Measurement changed',platform_shift:'Platform shift',not_enough_data:'Not enough data'};
+var VD_SENTENCE={
+  real_change:'The change since the previous period is larger than the usual day-to-day variation in AI answers.',
+  normal_swing:'The change since the previous period is within the usual day-to-day variation in AI answers, so it is not a trend yet.',
+  measurement_change:'How this is measured changed during the period, so the two periods are not a fair comparison.',
+  platform_shift:'The AI platforms themselves changed during the period, for every brand, so the move says little about this brand.',
+  not_enough_data:'There is not enough data in the period yet to say whether the score really moved.'};
+var OWN_LABEL={you:'You',competitor:'Competitor',thirdParty:'Third party'};
+var ST_TONE={WIN:'green',GAP:'amber',NEW:'blue',EVEN:'slate'};
+var ST_HINT='The tracker’s own label for this site, worked out from its citations of your brand and of your competitors: WIN, EVEN, GAP or NEW. The two counts are in the Brand / competitors column.';
+var _INS_HEAD='<th>Owner</th><th>Site type</th><th title="'+ST_HINT+'">Status</th><th style="text-align:right" title="Citations of your brand and of your competitors on this site, over the last 30 days.">Brand / competitors</th>';
+var citPagesAll=false;
+function _insights(){return _labs().insights||{};}
+function _meta(k){return Object.prototype.hasOwnProperty.call(MODEL_META,k)?MODEL_META[k]:null;}
+function _vdTone(label,change){
+  if(label==='real_change')return change==null||change===0?'blue':change>0?'green':'red';
+  if(label==='measurement_change'||label==='platform_shift')return 'amber';
+  return 'slate';
+}
+function _vdPoints(c){if(c==null)return 'not measured';if(c===0)return 'no change';var a=Math.round(Math.abs(c)*10)/10,sg=c>0?'+':'\u2212';if(a===0)return sg+'&lt;0.1 pt';return sg+(a%1===0?a:a.toFixed(1))+(a===1?' pt':' pts');}
+function _vdBadge(row){var t=_own(VD_TITLE,row.label);return t?'<span class="vd-badge vd-'+_vdTone(row.label,row.change)+'">'+t+'</span>':'';}
+function _vdScore(v){return v==null?'\u2014':(v%1===0?v:Math.round(v*10)/10);}
+function _own(o,k){return Object.prototype.hasOwnProperty.call(o,k)?o[k]:undefined;}
+function _verdictHtml(){
+  var w=_insights().whatMoved;if(!w||!w.overall)return '';
+  var o=w.overall;
+  var order=function(r){var i=MODEL_ORDER.indexOf(r.aiModel);return i<0?99:i;};
+  var chips=(w.engines||[]).slice().sort(function(a,b){return order(a)-order(b);}).map(function(r){
+    var meta=_meta(r.aiModel);
+    return '<div class="vd-chip"><div class="vd-chip-name">'+(meta?'<img src="'+fav(meta.domain)+'" onerror="this.style.visibility=\'hidden\'">':'')+esc(meta?meta.label:r.name)+'</div>'+
+      '<div class="vd-chip-num">'+_vdScore(r.current)+' <small>from '+_vdScore(r.previous)+' &middot; '+_vdPoints(r.change)+'</small></div>'+_vdBadge(r)+'</div>';
+  }).join('');
+  var sentence=_own(VD_SENTENCE,o.label);
+  return '<div class="labs-sec-head"><span class="labs-sec-title">Did the score really move?</span><span class="labs-sec-sub">last 30 days against the 30 before &middot; all prompts and models &middot; the filters above don’t change this</span></div>'+
+    '<div class="cc"><div class="cc-body">'+
+      '<div class="vd-main">'+_vdBadge(o)+'<span class="vd-num">'+_vdScore(o.current)+' <small>from '+_vdScore(o.previous)+' &middot; '+_vdPoints(o.change)+'</small></span></div>'+
+      (sentence?'<p class="vd-sentence">'+sentence+'</p>':'')+
+      (chips?'<div class="vd-engines">'+chips+'</div>':'')+
+      '<div class="vd-foot">'+_fmtShort(w.current.from)+' &ndash; '+_fmtShort(w.current.to)+' against '+_fmtShort(w.previous.from)+' &ndash; '+_fmtShort(w.previous.to)+'. These 30-day scores can differ from the 90-day scores above, which cover a longer period.</div>'+
+    '</div></div>';
+}
+/* the tracker's rows for the citing sites, keyed like the page's own domains (no www) */
+function _siteKey(d){return String(d||'').trim().toLowerCase().replace(/^www\./,'');}
+function _sourceMap(){var m=Object.create(null);((_insights().topSources||{}).sources||[]).forEach(function(x){m[_siteKey(x.domain)]=x;});return m;}
+function _splitCell(b,c){return (b==null||c==null)?'\u2014':b+' / '+c;}
+function _insCells(ins,on){
+  if(!on)return '';
+  var dash='\u2014';
+  return '<td class="ci-cell">'+(ins&&_own(OWN_LABEL,ins.ownership)?_own(OWN_LABEL,ins.ownership):dash)+'</td>'+
+    '<td class="ci-cell wrap">'+(ins&&ins.domainType?esc(ins.domainType):dash)+'</td>'+
+    '<td>'+(ins&&_own(ST_TONE,ins.status)?'<span class="vd-badge vd-'+_own(ST_TONE,ins.status)+'" title="'+ST_HINT+'">'+ins.status+'</span>':dash)+'</td>'+
+    '<td class="ci-cell" style="text-align:right">'+(ins?_splitCell(ins.brandCitations,ins.competitorCitations):dash)+'</td>';
+}
+function toggleCitPages(){citPagesAll=!citPagesAll;renderCitations();}
+function _citedPagesHtml(){
+  var cu=_insights().citedUrls;if(!cu||!cu.urls||!cu.urls.length)return '';
+  var urls=cu.urls.slice().sort(function(a,b){return (b.citations==null?-1:b.citations)-(a.citations==null?-1:a.citations);});
+  var shown=citPagesAll?urls:urls.slice(0,20);
+  var rows=shown.map(function(u){
+    var icons=(u.models||[]).map(function(m){var meta=_meta(m);return meta?'<img class="cp-model" src="'+fav(meta.domain)+'" title="'+esc(meta.label)+'" alt="'+esc(meta.label)+'">':'<span class="type-badge">'+esc(m)+'</span>';}).join('');
+    return '<tr><td class="cp-page"><a href="'+esc(safeUrl(u.url))+'" target="_blank" rel="noopener noreferrer">'+esc(u.title||u.url)+'</a><div class="cp-sub">'+esc(u.domain)+(u.domainType?' &middot; '+esc(u.domainType):'')+'</div></td>'+
+      '<td style="text-align:right;font-weight:600;color:var(--v)">'+(u.citations==null?'\u2014':u.citations)+'</td>'+
+      '<td class="ci-cell" style="text-align:right">'+_splitCell(u.brandCitations,u.competitorCitations)+'</td><td>'+icons+'</td></tr>';
+  }).join('');
+  var more=urls.length>20?'<button class="fb-btn" onclick="toggleCitPages()">'+(citPagesAll?'Show the top 20':'Show all '+urls.length)+'</button>':'';
+  var total=urls.length+(cu.totalUrls!=null&&cu.totalUrls>urls.length?' of '+_num(cu.totalUrls):'')+' cited pages, most cited first';
+  return '<div class="cc"><div class="cc-head"><div><div class="cc-title">Cited pages</div><div class="cc-sub">'+total+' &middot; last 30 days &middot; all prompts and models &middot; the filters above don’t change this</div></div>'+more+'</div>'+
+    '<div class="cc-body np sb-wrap"><table class="dom-table cp-table"><thead><tr><th>Page</th><th style="text-align:right">Citations</th><th style="text-align:right" title="Citations of this page in answers that name your brand, and in answers that name your competitors.">Brand / competitors</th><th>AI models</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
 }
 
 /* ── fan-out searches ───────────────────────────────────────────────────── */
