@@ -534,6 +534,126 @@ def test_the_tracker_name_never_reaches_the_insights():
     assert len(out[2]["urls"]) == 2
 
 
+@pytest.mark.parametrize("text", ["Peek-a-Boo", "peek_a_boo", "peek.a.boo", "p e e k a b o o", "PEEKABOO",
+                                  "Peek​a​boo", "peek a  boo"])
+def test_every_spelling_of_the_tracker_name_is_caught(text):
+    assert bl.VENDOR_RE.search(text)
+    assert bl._txt(f"Gemini via {text} tools") == "Gemini via tools"  # stripped, one space left
+    src = {"sources": [{"domain": f"www.{text.replace(' ', '')}.com", "citationCount": 1}, {"domain": "ok.pt"}]}
+    assert [s["domain"] for s in bl.parse_top_sources(src)["sources"]] == ["ok.pt"]
+
+
+def test_ordinary_words_are_not_mistaken_for_the_tracker_name():
+    for text in ("peek", "a boo-boo", "peak a boom", "Peeking at books", "keep a book"):
+        assert not bl.VENDOR_RE.search(text), text
+
+
+def test_cited_page_domain_and_models_are_checked_too():
+    doc = {"urls": [{"url": "https://x.com/a", "domain": "peekaboo.io", "citationCount": 1},
+                    {"url": "https://y.com/a", "domain": "y.com", "models": ["sonar", "peekaboo-model"]}]}
+    got = bl.parse_cited_urls(doc)
+    assert [u["domain"] for u in got["urls"]] == ["y.com"] and got["urls"][0]["models"] == ["sonar"]
+
+
+def test_a_stream_with_a_notification_before_the_answer_still_reads():
+    import json
+    note = "event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "method": "notifications/progress",
+                                                  "params": {"progress": 1}}) + "\n\n"
+    assert bl.parse_mcp_tool_body(note + sse({"ok": 1})) == {"ok": 1}
+    two_line = ("event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 1,\ndata: \"result\": {\"content\": "
+                "[{\"type\": \"text\", \"text\": \"{\\\"a\\\": 2}\"}]}}\n\n")
+    assert bl.parse_mcp_tool_body(two_line) == {"a": 2}
+
+
+def test_a_key_or_plan_problem_is_not_read_as_a_brand_with_nothing():
+    for msg in ("MCP access not enabled for this API key", "tool not enabled on your plan"):
+        with pytest.raises(bl.ApiError) as e:
+            bl.parse_mcp_tool_body(sse(msg, is_error=True))
+        assert not isinstance(e.value, bl.InsightUnavailable), msg
+    for msg in ("AI analysis not enabled for this brand", "No data for this brand yet"):
+        with pytest.raises(bl.InsightUnavailable):
+            bl.parse_mcp_tool_body(sse(msg, is_error=True))
+
+
+def test_the_rendered_page_never_carries_the_tracker_name_from_the_insights():
+    wm = what_moved_doc()
+    wm["rows"][1]["name"] = "Gemini (Peek-a-Boo)"
+    src, urls = sources_doc(), urls_doc()
+    src["sources"][0]["domainType"] = "peek a boo tools"
+    urls["urls"][0]["title"] = "PEEKABOO guide"
+    labs = {"a": {"insights": {"whatMoved": bl.parse_what_moved(wm), "topSources": bl.parse_top_sources(src),
+                               "citedUrls": bl.parse_cited_urls(urls)}}}
+    html = bl.render(bl.TEMPLATE.read_text(encoding="utf-8"), [{"key": "a", "name": "A", "domain": "a.pt"}], "T",
+                     {}, {}, {}, {}, {}, {}, labs, live=True)
+    assert not bl.VENDOR_RE.search(html)
+
+
+class FakeResp:
+    def __init__(self, status, body=b"{}", headers=None):
+        self.status_code, self.content, self.headers = status, body, headers or {}
+        self.text = body.decode("utf-8", "replace")
+
+    def json(self):
+        import json
+        return json.loads(self.content)
+
+
+def api_with(responses, monkeypatch, retries=3):
+    import threading
+    api = bl.TrackerAPI.__new__(bl.TrackerAPI)
+    api.api_key, api.min_interval, api.retries, api.timeout, api.calls = "k", 0, retries, 5, 0
+    api._lock, api._last = threading.Lock(), 0.0
+    queue = list(responses)
+
+    class Session:
+        def get(self, url, **kw):
+            item = queue.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        post = get
+
+    api._session = Session()
+    slept = []
+    monkeypatch.setattr(bl.time, "sleep", lambda s: slept.append(s))
+    return api, slept
+
+
+def test_get_still_retries_rate_limits_and_server_errors_and_names_client_errors(monkeypatch):
+    api, slept = api_with([FakeResp(429, headers={"X-RateLimit-Reset": "0"}), FakeResp(503), FakeResp(200, b'{"a": 1}')],
+                          monkeypatch)
+    assert api.get("/x") == {"a": 1}
+    assert slept == [1, 4] and api.calls == 3  # 429 waits at least 1 s; a 5xx on the 2nd attempt backs off 2 * 2 s
+    api, _ = api_with([FakeResp(404, b"nope")], monkeypatch)
+    with pytest.raises(bl.ApiError) as e:
+        api.get("/x")
+    assert e.value.status == 404 and "GET /x -> HTTP 404: nope" in str(e.value)
+    api, _ = api_with([FakeResp(500), FakeResp(500)], monkeypatch, retries=2)
+    with pytest.raises(bl.ApiError, match=r"GET /x failed after 2 attempts \(HTTP 500\)"):
+        api.get("/x")
+    api, _ = api_with([FakeResp(200, b"<html>")], monkeypatch)
+    with pytest.raises(bl.ApiError, match="but not JSON"):
+        api.get("/x")
+
+
+def test_tool_calls_share_the_retry_rules(monkeypatch):
+    api, _ = api_with([ConnectionError("blip"), FakeResp(200, sse({"ok": 1}).encode())], monkeypatch)
+    assert api.mcp_tool("list_top_sources", {}) == {"ok": 1} and api.calls == 2
+
+
+def test_a_missing_tool_server_is_a_failure_but_a_brand_without_what_moved_is_not():
+    class NoRoute:
+        def get(self, path, params=None):
+            raise bl.ApiError("GET what-moved -> HTTP 404", status=404)
+
+        def mcp_tool(self, name, args):
+            raise bl.ApiError("MCP list -> HTTP 404", status=404)
+
+    out, failed = bl.fetch_insights(NoRoute(), BID)
+    assert failed == ["citing sites", "cited pages"] and out["whatMoved"] is None
+
+
 class InsightAPI:
     """get() serves what-moved, mcp_tool() the two lists; each can be told to fail."""
 

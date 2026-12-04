@@ -1930,9 +1930,10 @@ function _vdTone(label,change){
   if(label==='measurement_change'||label==='platform_shift')return 'amber';
   return 'slate';
 }
-function _vdPoints(c){if(c==null)return 'not measured';if(c===0)return 'no change';var a=Math.abs(c);return (c>0?'+':'\u2212')+(a%1===0?a:a.toFixed(1))+(a===1?' pt':' pts');}
-function _vdBadge(row){var t=VD_TITLE[row.label];return t?'<span class="vd-badge vd-'+_vdTone(row.label,row.change)+'">'+t+'</span>':'';}
-function _vdScore(v){return v==null?'\u2014':v;}
+function _vdPoints(c){if(c==null)return 'not measured';if(c===0)return 'no change';var a=Math.round(Math.abs(c)*10)/10,sg=c>0?'+':'\u2212';if(a===0)return sg+'&lt;0.1 pt';return sg+(a%1===0?a:a.toFixed(1))+(a===1?' pt':' pts');}
+function _vdBadge(row){var t=_own(VD_TITLE,row.label);return t?'<span class="vd-badge vd-'+_vdTone(row.label,row.change)+'">'+t+'</span>':'';}
+function _vdScore(v){return v==null?'\u2014':(v%1===0?v:Math.round(v*10)/10);}
+function _own(o,k){return Object.prototype.hasOwnProperty.call(o,k)?o[k]:undefined;}
 function _verdictHtml(){
   var w=_insights().whatMoved;if(!w||!w.overall)return '';
   var o=w.overall;
@@ -1942,7 +1943,7 @@ function _verdictHtml(){
     return '<div class="vd-chip"><div class="vd-chip-name">'+(meta?'<img src="'+fav(meta.domain)+'" onerror="this.style.visibility=\'hidden\'">':'')+esc(meta?meta.label:r.name)+'</div>'+
       '<div class="vd-chip-num">'+_vdScore(r.current)+' <small>from '+_vdScore(r.previous)+' &middot; '+_vdPoints(r.change)+'</small></div>'+_vdBadge(r)+'</div>';
   }).join('');
-  var sentence=VD_SENTENCE[o.label];
+  var sentence=_own(VD_SENTENCE,o.label);
   return '<div class="labs-sec-head"><span class="labs-sec-title">Did the score really move?</span><span class="labs-sec-sub">last 30 days against the 30 before &middot; all prompts and models &middot; the filters above don’t change this</span></div>'+
     '<div class="cc"><div class="cc-body">'+
       '<div class="vd-main">'+_vdBadge(o)+'<span class="vd-num">'+_vdScore(o.current)+' <small>from '+_vdScore(o.previous)+' &middot; '+_vdPoints(o.change)+'</small></span></div>'+
@@ -1953,14 +1954,14 @@ function _verdictHtml(){
 }
 /* the tracker's rows for the citing sites, keyed like the page's own domains (no www) */
 function _siteKey(d){return String(d||'').trim().toLowerCase().replace(/^www\./,'');}
-function _sourceMap(){var m={};((_insights().topSources||{}).sources||[]).forEach(function(x){m[_siteKey(x.domain)]=x;});return m;}
+function _sourceMap(){var m=Object.create(null);((_insights().topSources||{}).sources||[]).forEach(function(x){m[_siteKey(x.domain)]=x;});return m;}
 function _splitCell(b,c){return (b==null||c==null)?'\u2014':b+' / '+c;}
 function _insCells(ins,on){
   if(!on)return '';
   var dash='\u2014';
-  return '<td class="ci-cell">'+(ins&&ins.ownership&&OWN_LABEL[ins.ownership]?OWN_LABEL[ins.ownership]:dash)+'</td>'+
+  return '<td class="ci-cell">'+(ins&&_own(OWN_LABEL,ins.ownership)?_own(OWN_LABEL,ins.ownership):dash)+'</td>'+
     '<td class="ci-cell wrap">'+(ins&&ins.domainType?esc(ins.domainType):dash)+'</td>'+
-    '<td>'+(ins&&ST_TONE[ins.status]?'<span class="vd-badge vd-'+ST_TONE[ins.status]+'" title="'+ST_HINT+'">'+ins.status+'</span>':dash)+'</td>'+
+    '<td>'+(ins&&_own(ST_TONE,ins.status)?'<span class="vd-badge vd-'+_own(ST_TONE,ins.status)+'" title="'+ST_HINT+'">'+ins.status+'</span>':dash)+'</td>'+
     '<td class="ci-cell" style="text-align:right">'+(ins?_splitCell(ins.brandCitations,ins.competitorCitations):dash)+'</td>';
 }
 function toggleCitPages(){citPagesAll=!citPagesAll;renderCitations();}

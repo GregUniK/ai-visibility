@@ -72,14 +72,24 @@ class InsightUnavailable(ApiError):
 def parse_mcp_tool_body(body):
     """The JSON a tools/call answered, from its server-sent-event (or plain JSON) body.
     Raises the tool's own message as an ApiError; "this brand has nothing yet" is InsightUnavailable."""
-    payload = body.strip()
-    data = [ln[5:].strip() for ln in body.splitlines() if ln.startswith("data:")]
-    if data:
-        payload = "".join(data)
-    try:
-        rpc = json.loads(payload)
-    except ValueError:
-        raise ApiError("the tracker's tool server answered something that is not JSON") from None
+    rpc = None
+    # A stream may carry notifications before the answer: read each event, keep the one with the result.
+    events = [e for e in re.split(r"\r?\n\r?\n", body) if e.strip()]
+    for ev in events:
+        data = [ln[5:].strip() for ln in ev.splitlines() if ln.startswith("data:")]
+        if not data:
+            continue
+        try:
+            msg = json.loads("\n".join(data))
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and ("result" in msg or "error" in msg):
+            rpc = msg
+    if rpc is None:  # not an event stream: a plain JSON answer
+        try:
+            rpc = json.loads(body.strip())
+        except ValueError:
+            raise ApiError("the tracker's tool server answered something that is not JSON") from None
     if not isinstance(rpc, dict):
         raise ApiError("the tracker's tool server answered something unexpected")
     if rpc.get("error"):
@@ -93,7 +103,8 @@ def parse_mcp_tool_body(body):
     if not isinstance(text, str):
         raise ApiError("the tracker's tool server answered without a result")
     if result.get("isError"):
-        if re.search(r"brand.{0,40}not found|no (analysis|data)\b|not enabled", text, re.I):
+        # Only wording tied to the brand: "not enabled" alone would also hide a key or plan problem.
+        if re.search(r"brand.{0,40}not found|no (analysis|data)\b|(analysis|tracking) (is )?not enabled|not enabled for (this )?brand", text, re.I):
             raise InsightUnavailable(text[:200])
         raise ApiError(f"tool error: {text[:200]}")
     try:
@@ -747,11 +758,11 @@ SOURCE_STATUSES = ("WIN", "GAP", "NEW", "EVEN")
 SOURCE_OWNERS = ("you", "competitor", "thirdParty")
 # The tracker's name never reaches a page: free text from its answers is scrubbed, and a row whose
 # own domain or URL carries the name is left out.
-VENDOR_RE = re.compile(r"peek\s*a\s*boo", re.I)
+VENDOR_RE = re.compile(r"p[\W_]*e[\W_]*e[\W_]*k[\W_]*a[\W_]*b[\W_]*o[\W_]*o", re.I)  # any spacing or punctuation between letters
 
 
 def _strip_vendor(s):
-    return VENDOR_RE.sub("", s).strip() if VENDOR_RE.search(s) else s
+    return VENDOR_RE.sub("", s) if VENDOR_RE.search(s) else s
 
 
 def _o(v):
@@ -768,7 +779,7 @@ def _str(v):
 
 def _txt(v):
     s = _str(v)
-    return (_strip_vendor(re.sub(r"\s{2,}", " ", s)) or None) if s else None
+    return (re.sub(r"\s{2,}", " ", _strip_vendor(s)).strip() or None) if s else None
 
 
 def _day(v):
@@ -866,33 +877,37 @@ def parse_cited_urls(raw):
         url = _http_url(u.get("url")) if u else None
         if not url or VENDOR_RE.search(url):
             continue
+        domain = _domain_of(_str(u.get("domain")) or urlparse(url).hostname)
+        if VENDOR_RE.search(domain):
+            continue
         title = _txt(u.get("title"))
-        urls.append({"url": url, "domain": _domain_of(_str(u.get("domain")) or urlparse(url).hostname),
+        urls.append({"url": url, "domain": domain,
                      "title": title[:300] if title else None, "domainType": _txt(u.get("domainType")),
                      "citations": _num(u.get("citationCount")), "brandCitations": _num(u.get("brandCitations")),
                      "competitorCitations": _num(u.get("competitorCitations")),
                      "models": [m for m in (u.get("models") if isinstance(u.get("models"), list) else [])
-                                if isinstance(m, str)]})
+                                if isinstance(m, str) and not VENDOR_RE.search(m)]})
     return {"window": _window(o.get("window")), "totalUrls": _num(totals.get("totalUrls")), "urls": urls}
 
 
 def fetch_insights(api, brand_id):
     """Three more calls per brand: did the score really move, and which sites and pages the AIs cite.
-    A failure costs a section, never the report; a brand the tracker has nothing for yet (404, or the
-    tool saying so) is not a failure and just has no section."""
+    A failure costs a section, never the report. A brand the tracker has nothing for yet (a 404 from the
+    what-moved route, or a tool saying so) just has no section. A 404 from the tool server itself is a
+    failure: it would mean the endpoint moved, for every brand."""
     jobs = [
         ("whatMoved", "what moved",
          lambda: (_o(api.get(f"/brands/{brand_id}/what-moved", {"days": INSIGHT_DAYS})) or {}).get("data"),
-         parse_what_moved),
+         parse_what_moved, True),
         ("topSources", "citing sites",
          lambda: api.mcp_tool("list_top_sources", {"brandId": brand_id, "days": INSIGHT_DAYS, "limit": INSIGHT_LIMIT}),
-         parse_top_sources),
+         parse_top_sources, False),
         ("citedUrls", "cited pages",
          lambda: api.mcp_tool("list_cited_urls", {"brandId": brand_id, "days": INSIGHT_DAYS, "limit": INSIGHT_LIMIT}),
-         parse_cited_urls),
+         parse_cited_urls, False),
     ]
     out, failed = {}, []
-    for key, label, read, parse in jobs:
+    for key, label, read, parse, missing_ok in jobs:
         out[key] = None
         try:
             doc = parse(read())
@@ -902,7 +917,8 @@ def fetch_insights(api, brand_id):
         except InsightUnavailable:
             pass
         except ApiError as e:
-            if e.status == 404:
+            if missing_ok and e.status == 404:
+                print(f"    note: no {label} for this brand yet ({e})", flush=True)
                 continue
             print(f"    warning: {label}: {e}", flush=True)
             failed.append(label)
