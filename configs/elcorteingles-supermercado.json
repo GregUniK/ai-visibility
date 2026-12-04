@@ -1,5 +1,7 @@
 {
   "api_key_env": "AIV_API_KEY_ECI",
+  "refresh_group": "thu",
+  "min_interval": 3.1,
   "brands": [
     {
       "id": "eb99aa60-ef79-4caf-b71e-da8de8fc7c6c",
