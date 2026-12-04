@@ -20,6 +20,10 @@ on:
         type: choice
         options: [mon, thu, all]
         default: mon
+      only:
+        description: 'Optional: build only the reports whose slug starts with this (e.g. elcorteingles)'
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -52,6 +56,7 @@ jobs:
         env:
           SCHEDULE: ${{ github.event.schedule }}
           INPUT_GROUP: ${{ inputs.group }}
+          INPUT_ONLY: ${{ inputs.only }}
         run: |
           case "$SCHEDULE" in
             "0 8 * * 1") group=mon ;;
@@ -63,8 +68,12 @@ jobs:
             mon|thu|all) ;;
             *) echo "Unknown group '$group'"; exit 1 ;;
           esac
-          echo "Building group: $group"
+          case "$INPUT_ONLY" in
+            *[!a-z0-9-]*) echo "'only' takes a slug prefix: lowercase letters, digits and hyphens"; exit 1 ;;
+          esac
+          echo "Building group: $group${INPUT_ONLY:+, only slugs starting with $INPUT_ONLY}"
           echo "group=$group" >> "$GITHUB_OUTPUT"
+          echo "only=$INPUT_ONLY" >> "$GITHUB_OUTPUT"
 
       - name: Build the clients of this group
         env:
@@ -72,7 +81,8 @@ jobs:
           AIV_API_KEY_ECI: ${{ secrets.AIPEEKABOO_API_KEY_ECI }}
           AIV_API_KEY_LM:  ${{ secrets.AIPEEKABOO_API_KEY_LM }}
           GROUP: ${{ steps.group.outputs.group }}
-        run: python labs/tools/build_labs.py --live --all --group "$GROUP"
+          ONLY: ${{ steps.group.outputs.only }}
+        run: python labs/tools/build_labs.py --live --all --group "$GROUP" ${ONLY:+--only "$ONLY"}
 
       # Runs even when the build step failed, so reports that DID build still ship
       # while the run itself stays red for the ones that didn't. Commits only the

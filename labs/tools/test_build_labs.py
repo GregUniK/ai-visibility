@@ -389,6 +389,14 @@ def test_without_a_group_every_report_is_built(tmp_path, monkeypatch):
     assert built == ["always", "monday", "thursday"] * 2
 
 
+def test_only_builds_the_slugs_with_that_prefix(tmp_path, monkeypatch):
+    _, built = _grouped_configs(tmp_path, monkeypatch)
+    bl.main(["--live", "--all", "--only", "mon"])
+    assert built == ["monday"]
+    with pytest.raises(SystemExit):
+        bl.main(["--live", "--all", "--only", "nothing-starts-like-this"])
+
+
 def test_an_unknown_refresh_group_fails_loudly_instead_of_never_building(tmp_path, monkeypatch, capsys):
     configs, built = _grouped_configs(tmp_path, monkeypatch)
     (configs / "typo.json").write_text('{"refresh_group": "tue", "brands": []}', encoding="utf-8")

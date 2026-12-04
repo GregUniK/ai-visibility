@@ -28,6 +28,7 @@ template.html at upstream commit 0202dea, 2026-07-16). What changed:
 Usage:
   python labs/tools/build_labs.py --live --all
   python labs/tools/build_labs.py --live --all --group mon
+  python labs/tools/build_labs.py --live --all --only elcorteingles
   python labs/tools/build_labs.py --all
   python labs/tools/build_labs.py --config labs/configs/credibom.json
   python labs/tools/build_labs.py --config ... --fixtures DIR --out FILE
@@ -1016,11 +1017,17 @@ def main(argv=None):
     ap.add_argument("--group", choices=[*REFRESH_GROUPS, "all"], default="all",
                     help="with --all: build only the configs of this refresh group, plus those without one "
                          "(default: every config)")
+    ap.add_argument("--only", metavar="PREFIX",
+                    help="with --all: build only the configs whose slug starts with PREFIX (e.g. elcorteingles)")
     args = ap.parse_args(argv)
 
     root = LABS_DIR.parent if args.live else LABS_DIR  # the repo root, or labs/
     if args.all:
         configs = sorted((root / "configs").glob("*.json"))
+        if args.only:
+            configs = [c for c in configs if c.stem.startswith(args.only)]
+            if not configs:
+                ap.error(f"no config slug starts with {args.only!r}")
     elif args.config:
         configs = [pathlib.Path(args.config)]
     else:
