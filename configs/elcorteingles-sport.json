@@ -2,8 +2,8 @@
   "api_key_env": "AIV_API_KEY_ECI",
   "brands": [
     {
-      "id": "b2172ee8-0472-43b2-9b0c-7b575a6061bb",
-      "name": "El Corte Inglés (Sport)",
+      "id": "83b123fd-3963-47e0-9af3-7f0b2a0b9d7b",
+      "name": "El Corte Inglés (Desporto)",
       "key": "elcorteingles_sport",
       "domain": "elcorteingles.pt"
     }

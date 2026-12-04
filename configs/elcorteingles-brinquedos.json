@@ -1,0 +1,11 @@
+{
+  "api_key_env": "AIV_API_KEY_ECI",
+  "brands": [
+    {
+      "id": "55c5e946-54f3-47e2-b2e8-8ab5fd94b77f",
+      "name": "El Corte Inglés (Brinquedos)",
+      "key": "elcorteingles_brinquedos",
+      "domain": "elcorteingles.pt"
+    }
+  ]
+}

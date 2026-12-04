@@ -2,8 +2,8 @@
   "api_key_env": "AIV_API_KEY_ECI",
   "brands": [
     {
-      "id": "8fd9c9fe-20d3-4e7c-a8bb-9523ff1308fb",
-      "name": "El Corte Inglés (Casa)",
+      "id": "2913ece5-ac5a-4ed9-87a3-dc562a4b1ce5",
+      "name": "El Corte Inglés (Casa e Decoração)",
       "key": "elcorteingles_casa",
       "domain": "elcorteingles.pt"
     }
