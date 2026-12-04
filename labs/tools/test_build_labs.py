@@ -376,3 +376,221 @@ def test_citation_types_are_counted_per_citation_like_the_page_filters_do():
     assert len(got_ct) > 1  # the titles really do classify differently
     model_ct = {x["type"]: x["count"] for x in data["modelCitations"]["gpt-4o-mini"]["contentTypes"]}
     assert model_ct == counts["ct"]
+
+
+# ─── 30-day verdict and citation details ──────────────────────────────
+
+def sse(obj, is_error=False):
+    """The body the tool server sends: one server-sent event carrying a JSON-RPC result."""
+    import json
+    rpc = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": json.dumps(obj)}],
+                                                 "isError": is_error}}
+    return "event: message\ndata: " + json.dumps(rpc) + "\n\n"
+
+
+def what_moved_doc(label="normal_swing", change=1):
+    return {"brandId": BID, "rulesVersion": "v1", "previous": {"from": "2026-10-06", "to": "2026-11-04"},
+            "current": {"from": "2026-11-05", "to": "2026-12-04"}, "models": [],
+            "summary": {"headline": "Visibility is holding steady.", "engines": "Every engine held steady."},
+            "rows": [
+                {"scope": "headline", "name": "Overall", "aiModel": None, "label": label, "title": "Normal swing",
+                 "previous": 24, "current": 24 + change, "change": change, "likelyRange": [-2, 5.3],
+                 "explainer": "AI answers vary day to day."},
+                {"scope": "engine", "name": "Gemini", "aiModel": "gemini-2.5-flash", "label": "real_change",
+                 "title": "Real change", "previous": 10, "current": 30, "change": 20, "explainer": "x"},
+            ],
+            "daily": [{"date": "2026-11-05", "score": 24}] * 60}
+
+
+def sources_doc():
+    return {"brandId": BID, "window": {"from": "2026-11-04", "to": "2026-12-04", "days": 30}, "limit": 100,
+            "returned": 3, "totals": {"totalDomains": 1550, "totalCitations": 15970, "gapCount": 182},
+            "sources": [
+                {"domain": "Agencies.Semrush.com", "citationCount": 929, "influenceScore": 82, "status": "WIN",
+                 "brandCitations": 475, "competitorCitations": 269, "domainType": "Software & Tools",
+                 "ownership": "thirdParty"},
+                {"domain": "rival.pt", "citationCount": 40, "status": "GAP", "brandCitations": 0,
+                 "competitorCitations": 31, "domainType": "Marketing Agencies", "ownership": "competitor"},
+                {"domain": "odd.pt", "citationCount": 3, "status": "MAYBE", "ownership": "someone"},
+            ]}
+
+
+def urls_doc():
+    return {"brandId": BID, "window": {"from": "2026-11-04", "to": "2026-12-04", "days": 30}, "limit": 100,
+            "returned": 3, "totals": {"totalUrls": 3500, "totalCitations": 15970},
+            "urls": [
+                {"url": "https://orbis.agency/pt/blog/agencias", "domain": "orbis.agency",
+                 "title": "As 35 melhores agências de marketing digital (2026)", "domainType": "Marketing Agencies",
+                 "citationCount": 402, "brandCitations": 185, "competitorCitations": 91,
+                 "models": ["gpt-4o-mini", "sonar", 7]},
+                {"url": "javascript:alert(1)", "domain": "x.pt", "citationCount": 1},
+                {"url": "https://nobrand.pt/a", "citationCount": 5, "models": []},
+            ]}
+
+
+def test_tool_body_reads_the_event_and_keeps_accents():
+    got = bl.parse_mcp_tool_body(sse({"title": "agências"}))
+    assert got == {"title": "agências"}
+    assert bl.parse_mcp_tool_body('{"result": {"content": [{"type": "text", "text": "{\\"a\\": 1}"}]}}') == {"a": 1}
+
+
+def test_tool_body_failures_are_told_apart():
+    with pytest.raises(bl.InsightUnavailable):
+        bl.parse_mcp_tool_body(sse("Brand not found for this key", is_error=True))
+    with pytest.raises(bl.ApiError) as e:
+        bl.parse_mcp_tool_body(sse("Unknown tool list_top_sources", is_error=True))
+    assert not isinstance(e.value, bl.InsightUnavailable)
+    with pytest.raises(bl.ApiError, match="refused"):
+        bl.parse_mcp_tool_body('data: {"error": {"message": "bad key"}}')
+    with pytest.raises(bl.ApiError, match="not JSON"):
+        bl.parse_mcp_tool_body("<html>502</html>")
+
+
+def test_mcp_tool_decodes_the_answer_as_utf8_whatever_requests_guesses():
+    class Resp:
+        status_code = 200
+        headers = {}
+        content = sse({"t": "agências"}).encode("utf-8")
+        text = content.decode("latin-1")  # what requests returns for a stream that names no charset
+
+    class Session:
+        def post(self, url, **kw):
+            self.sent = (url, kw)
+            return Resp()
+
+    api = bl.TrackerAPI.__new__(bl.TrackerAPI)
+    api.api_key, api.min_interval, api.retries, api.timeout, api.calls = "k", 0, 1, 5, 0
+    api._session, api._last = Session(), 0.0
+    import threading
+    api._lock = threading.Lock()
+    assert api.mcp_tool("list_cited_urls", {"brandId": "b"}) == {"t": "agências"}
+    url, kw = api._session.sent
+    assert url == bl.MCP_URL and kw["headers"]["Authorization"] == "Bearer k" and "X-API-Key" not in kw["headers"]
+
+
+def test_what_moved_keeps_numbers_and_labels_and_words_nothing_itself():
+    got = bl.parse_what_moved(what_moved_doc())
+    assert got["current"] == {"from": "2026-11-05", "to": "2026-12-04"}
+    assert got["overall"] == {"scope": "headline", "name": "Overall", "aiModel": None, "label": "normal_swing",
+                              "previous": 24, "current": 25, "change": 1}
+    assert [(r["aiModel"], r["label"], r["change"]) for r in got["engines"]] == [("gemini-2.5-flash", "real_change", 20)]
+    text = str(got)
+    assert "holding steady" not in text and "vary day to day" not in text and "daily" not in text
+
+
+def test_what_moved_unreadable_answers_give_nothing():
+    assert bl.parse_what_moved(None) is None and bl.parse_what_moved([]) is None
+    no_overall = what_moved_doc()
+    no_overall["rows"] = no_overall["rows"][1:]
+    assert bl.parse_what_moved(no_overall) is None
+    no_period = what_moved_doc()
+    del no_period["previous"]
+    assert bl.parse_what_moved(no_period) is None
+    unknown = what_moved_doc(label="brand_new_label")
+    assert bl.parse_what_moved(unknown)["overall"]["label"] is None  # shown without a verdict, not guessed
+    unmeasured = what_moved_doc()
+    unmeasured["rows"][0].update(previous=None, current=None, change=None)
+    assert bl.parse_what_moved(unmeasured)["overall"]["current"] is None  # unknown is never 0
+
+
+def test_top_sources_keep_owner_status_and_the_split():
+    got = bl.parse_top_sources(sources_doc())
+    assert got["window"] == {"from": "2026-11-04", "to": "2026-12-04", "days": 30}
+    assert got["totalDomains"] == 1550 and got["gapCount"] == 182
+    first, gap, odd = got["sources"]
+    assert first == {"domain": "agencies.semrush.com", "citations": 929, "status": "WIN", "ownership": "thirdParty",
+                     "domainType": "Software & Tools", "brandCitations": 475, "competitorCitations": 269}
+    assert gap["status"] == "GAP" and gap["ownership"] == "competitor" and gap["brandCitations"] == 0
+    assert odd["status"] is None and odd["ownership"] is None and odd["brandCitations"] is None
+    assert bl.parse_top_sources({"sources": "no"}) is None and bl.parse_top_sources(None) is None
+
+
+def test_cited_urls_keep_only_http_pages_and_clean_models():
+    got = bl.parse_cited_urls(urls_doc())
+    assert got["totalUrls"] == 3500
+    assert [u["url"] for u in got["urls"]] == ["https://orbis.agency/pt/blog/agencias", "https://nobrand.pt/a"]
+    first, second = got["urls"]
+    assert first["title"] == "As 35 melhores agências de marketing digital (2026)"
+    assert first["models"] == ["gpt-4o-mini", "sonar"] and first["brandCitations"] == 185
+    assert second["domain"] == "nobrand.pt" and second["title"] is None and second["brandCitations"] is None
+    assert bl.parse_cited_urls({"urls": 3}) is None
+
+
+def test_the_tracker_name_never_reaches_the_insights():
+    wm = what_moved_doc()
+    wm["rows"][1]["name"] = "Gemini via PeekaBoo"
+    src = sources_doc()
+    src["sources"][0]["domainType"] = "Peek a Boo tools"
+    src["sources"].append({"domain": "app.peekaboo.io", "citationCount": 2})
+    urls = urls_doc()
+    urls["urls"][0]["title"] = "Why PEEKABOO matters"
+    urls["urls"].append({"url": "https://www.aipeekaboo.com/blog", "citationCount": 9})
+    out = [bl.parse_what_moved(wm), bl.parse_top_sources(src), bl.parse_cited_urls(urls)]
+    import json
+    blob = json.dumps(out)
+    assert not bl.VENDOR_RE.search(blob)
+    assert out[0]["engines"][0]["name"] == "Gemini via"
+    assert [s["domain"] for s in out[1]["sources"]] == ["agencies.semrush.com", "rival.pt", "odd.pt"]
+    assert len(out[2]["urls"]) == 2
+
+
+class InsightAPI:
+    """get() serves what-moved, mcp_tool() the two lists; each can be told to fail."""
+
+    def __init__(self, **fail):
+        self.fail, self.seen = fail, []
+
+    def get(self, path, params=None):
+        self.seen.append((path, params))
+        if "what_moved" in self.fail:
+            raise self.fail["what_moved"]
+        return {"success": True, "data": what_moved_doc()}
+
+    def mcp_tool(self, name, args):
+        self.seen.append((name, args))
+        key = {"list_top_sources": "top_sources", "list_cited_urls": "cited_urls"}[name]
+        if key in self.fail:
+            raise self.fail[key]
+        return sources_doc() if key == "top_sources" else urls_doc()
+
+
+def test_fetch_insights_reads_three_things_over_thirty_days():
+    api = InsightAPI()
+    out, failed = bl.fetch_insights(api, BID)
+    assert failed == [] and all(out[k] for k in ("whatMoved", "topSources", "citedUrls"))
+    assert api.seen == [(f"/brands/{BID}/what-moved", {"days": 30}),
+                        ("list_top_sources", {"brandId": BID, "days": 30, "limit": 100}),
+                        ("list_cited_urls", {"brandId": BID, "days": 30, "limit": 100})]
+
+
+def test_a_failing_insight_costs_its_section_and_is_named():
+    api = InsightAPI(top_sources=bl.ApiError("tool error: boom"), what_moved=bl.ApiError("HTTP 403", status=403))
+    out, failed = bl.fetch_insights(api, BID)
+    assert out["whatMoved"] is None and out["topSources"] is None and out["citedUrls"]["urls"]
+    assert failed == ["what moved", "citing sites"]
+
+
+def test_a_brand_the_tracker_has_nothing_for_is_not_a_failure():
+    api = InsightAPI(what_moved=bl.ApiError("HTTP 404", status=404),
+                     top_sources=bl.InsightUnavailable("Brand not found"))
+    out, failed = bl.fetch_insights(api, BID)
+    assert failed == [] and out["whatMoved"] is None and out["topSources"] is None and out["citedUrls"]
+
+
+def test_an_answer_with_an_unexpected_shape_is_a_failure_not_an_empty_section():
+    class Odd(InsightAPI):
+        def mcp_tool(self, name, args):
+            return {"something": "else"}
+
+    out, failed = bl.fetch_insights(Odd(), BID)
+    assert out["topSources"] is None and out["citedUrls"] is None
+    assert failed == ["citing sites", "cited pages"]
+
+
+def test_fixture_api_serves_the_new_endpoints(tmp_path):
+    import json
+    (tmp_path / "what-moved.json").write_text(json.dumps({"success": True, "data": what_moved_doc()}), encoding="utf-8")
+    (tmp_path / "top-sources.json").write_text(json.dumps(sources_doc()), encoding="utf-8")
+    api = bl.FixtureAPI(tmp_path)
+    out, failed = bl.fetch_insights(api, BID)
+    assert out["whatMoved"] and out["topSources"] and failed == ["cited pages"]  # no cited-urls.json saved
