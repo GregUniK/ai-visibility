@@ -1,4 +1,5 @@
 """Tests for build_labs.py's data shaping. No network: a fake API serves dicts."""
+import json
 import pathlib
 import sys
 
@@ -354,6 +355,69 @@ def test_main_keeps_building_other_clients_when_one_fails(tmp_path, monkeypatch,
         bl.main(["--all"])
     assert "1 labs report(s) failed: a" in str(exit_info.value)
     assert "b: paused" in capsys.readouterr().out and built == []
+
+
+def _grouped_configs(tmp_path, monkeypatch):
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    (tmp_path / "labs").mkdir()
+    brand = '"brands": [{"id": "x", "name": "N", "key": "n", "domain": "n.pt"}]'
+    (configs / "always.json").write_text("{" + brand + "}", encoding="utf-8")
+    (configs / "monday.json").write_text('{"refresh_group": "mon", ' + brand + "}", encoding="utf-8")
+    (configs / "thursday.json").write_text('{"refresh_group": "thu", ' + brand + "}", encoding="utf-8")
+    monkeypatch.setattr(bl, "LABS_DIR", tmp_path / "labs")
+    monkeypatch.setattr(bl, "_api_for", lambda cfg, fixtures: None)
+    built = []
+    monkeypatch.setattr(bl, "build_report", lambda cfg, api, out, live=False: built.append(out.parent.name))
+    return configs, built
+
+
+def test_group_builds_only_that_days_reports_plus_the_ungrouped(tmp_path, monkeypatch, capsys):
+    _, built = _grouped_configs(tmp_path, monkeypatch)
+    bl.main(["--live", "--all", "--group", "mon"])
+    assert built == ["always", "monday"]
+    assert "thursday: skipped, built on the thu run" in capsys.readouterr().out
+    built.clear()
+    bl.main(["--live", "--all", "--group", "thu"])
+    assert built == ["always", "thursday"]
+
+
+def test_without_a_group_every_report_is_built(tmp_path, monkeypatch):
+    _, built = _grouped_configs(tmp_path, monkeypatch)
+    bl.main(["--live", "--all"])
+    bl.main(["--live", "--all", "--group", "all"])
+    assert built == ["always", "monday", "thursday"] * 2
+
+
+def test_only_builds_the_slugs_with_that_prefix(tmp_path, monkeypatch):
+    _, built = _grouped_configs(tmp_path, monkeypatch)
+    bl.main(["--live", "--all", "--only", "mon"])
+    assert built == ["monday"]
+    with pytest.raises(SystemExit):
+        bl.main(["--live", "--all", "--only", "nothing-starts-like-this"])
+
+
+def test_an_unknown_refresh_group_fails_loudly_instead_of_never_building(tmp_path, monkeypatch, capsys):
+    configs, built = _grouped_configs(tmp_path, monkeypatch)
+    (configs / "typo.json").write_text('{"refresh_group": "tue", "brands": []}', encoding="utf-8")
+    with pytest.raises(SystemExit) as exit_info:
+        bl.main(["--live", "--all", "--group", "mon"])
+    assert "1 live report(s) failed: typo" in str(exit_info.value)
+    assert "refresh_group 'tue'" in capsys.readouterr().out
+    assert built == ["always", "monday"]  # the others still build
+
+
+def test_every_live_config_has_a_known_refresh_group_or_none():
+    for path in sorted((bl.LABS_DIR.parent / "configs").glob("*.json")):
+        group = json.loads(path.read_text(encoding="utf-8")).get("refresh_group")
+        assert group is None or group in bl.REFRESH_GROUPS, path.name
+
+
+def test_a_config_can_slow_the_api_pace(monkeypatch):
+    pytest.importorskip("requests")
+    monkeypatch.setenv("SOME_KEY", "k")
+    assert bl._api_for({"api_key_env": "SOME_KEY"}, None).min_interval == bl.MIN_INTERVAL
+    assert bl._api_for({"api_key_env": "SOME_KEY", "min_interval": 3.1}, None).min_interval == 3.1
 
 
 def test_citation_types_are_counted_per_citation_like_the_page_filters_do():

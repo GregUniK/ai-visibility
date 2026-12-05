@@ -3,10 +3,27 @@ name: Refresh AI Visibility Reports
 # The live reports, <slug>/index.html for every config in configs/ (paused ones are
 # skipped and keep their page). Built by labs/tools/build_labs.py --live, the same
 # builder and template as the labs preview (labs.yml).
+#
+# Two runs a week. A config with "refresh_group": "mon" or "thu" is built only on that
+# run; a config without one is built on both. The El Corte Ingles reports are split
+# that way because their 10 reports need about 1,100 API calls, more than the
+# provider plan allows in one day. The run picks its group from the cron that started
+# it (not the clock, because GitHub starts scheduled runs late).
 on:
   schedule:
-    - cron: '0 8 * * 1,4'   # Monday + Thursday, 8am UTC
-  workflow_dispatch:         # manual trigger from GitHub UI
+    - cron: '0 8 * * 1'   # Monday, 8am UTC
+    - cron: '0 8 * * 4'   # Thursday, 8am UTC
+  workflow_dispatch:       # manual trigger from GitHub UI
+    inputs:
+      group:
+        description: 'Which refresh group to build (all = both; the El Corte Ingles reports then exceed one day of API calls)'
+        type: choice
+        options: [mon, thu, all]
+        default: mon
+      only:
+        description: 'Optional: build only the reports whose slug starts with this (e.g. elcorteingles)'
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -34,12 +51,38 @@ jobs:
       - name: Test the builder
         run: python -m pytest labs/tools -q -p no:cacheprovider
 
-      - name: Build all clients
+      - name: Pick this run's group
+        id: group
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_GROUP: ${{ inputs.group }}
+          INPUT_ONLY: ${{ inputs.only }}
+        run: |
+          case "$SCHEDULE" in
+            "0 8 * * 1") group=mon ;;
+            "0 8 * * 4") group=thu ;;
+            "") group="${INPUT_GROUP:-mon}" ;;
+            *) echo "Unknown schedule '$SCHEDULE': add it to this step"; exit 1 ;;
+          esac
+          case "$group" in
+            mon|thu|all) ;;
+            *) echo "Unknown group '$group'"; exit 1 ;;
+          esac
+          case "$INPUT_ONLY" in
+            *[!a-z0-9-]*) echo "'only' takes a slug prefix: lowercase letters, digits and hyphens"; exit 1 ;;
+          esac
+          echo "Building group: $group${INPUT_ONLY:+, only slugs starting with $INPUT_ONLY}"
+          echo "group=$group" >> "$GITHUB_OUTPUT"
+          echo "only=$INPUT_ONLY" >> "$GITHUB_OUTPUT"
+
+      - name: Build the clients of this group
         env:
           AIV_API_KEY:     ${{ secrets.AIPEEKABOO_API_KEY }}
           AIV_API_KEY_ECI: ${{ secrets.AIPEEKABOO_API_KEY_ECI }}
           AIV_API_KEY_LM:  ${{ secrets.AIPEEKABOO_API_KEY_LM }}
-        run: python labs/tools/build_labs.py --live --all
+          GROUP: ${{ steps.group.outputs.group }}
+          ONLY: ${{ steps.group.outputs.only }}
+        run: python labs/tools/build_labs.py --live --all --group "$GROUP" ${ONLY:+--only "$ONLY"}
 
       # Runs even when the build step failed, so reports that DID build still ship
       # while the run itself stays red for the ones that didn't. Commits only the

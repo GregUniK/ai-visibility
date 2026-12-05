@@ -1,0 +1,13 @@
+{
+  "api_key_env": "AIV_API_KEY_ECI",
+  "refresh_group": "thu",
+  "min_interval": 3.1,
+  "brands": [
+    {
+      "id": "70fc34da-bc9b-4ccd-83fc-6979eafb526c",
+      "name": "El Corte Inglés (Livros)",
+      "key": "elcorteingles_livros",
+      "domain": "elcorteingles.pt"
+    }
+  ]
+}

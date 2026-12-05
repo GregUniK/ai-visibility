@@ -1,0 +1,13 @@
+{
+  "api_key_env": "AIV_API_KEY_ECI",
+  "refresh_group": "mon",
+  "min_interval": 3.1,
+  "brands": [
+    {
+      "id": "cfbcc793-1545-4c6b-b7f4-3a384cf1bc00",
+      "name": "El Corte Inglés (Moda Infantil)",
+      "key": "elcorteingles_moda_infantil",
+      "domain": "elcorteingles.pt"
+    }
+  ]
+}

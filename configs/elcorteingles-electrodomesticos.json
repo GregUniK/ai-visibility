@@ -1,0 +1,13 @@
+{
+  "api_key_env": "AIV_API_KEY_ECI",
+  "refresh_group": "thu",
+  "min_interval": 3.1,
+  "brands": [
+    {
+      "id": "969a67d4-d080-4890-a5bb-d98d24aa93b9",
+      "name": "El Corte Inglés (Electrodomésticos)",
+      "key": "elcorteingles_electrodomesticos",
+      "domain": "elcorteingles.pt"
+    }
+  ]
+}

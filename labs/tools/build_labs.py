@@ -4,6 +4,9 @@ build_labs.py: builds the AI visibility reports.
 
   --live: configs/<slug>.json -> <slug>/index.html, the live reports at
           gregunik.github.io/ai-visibility/<slug>/ (refresh.yml, Mon + Thu).
+          A config with "refresh_group": "mon" or "thu" is built only on that
+          day's run (--group), to spread one provider key's daily call budget;
+          a config without it is built on both.
   default: labs/configs/<slug>.json -> labs/<slug>/index.html, the labs preview
           at /ai-visibility/labs/<slug>/ (labs.yml, on every builder change).
 Same code and template; the labs edition carries a "Labs" badge.
@@ -28,6 +31,8 @@ template.html at upstream commit 0202dea, 2026-07-16). What changed:
 
 Usage:
   python labs/tools/build_labs.py --live --all
+  python labs/tools/build_labs.py --live --all --group mon
+  python labs/tools/build_labs.py --live --all --only elcorteingles
   python labs/tools/build_labs.py --all
   python labs/tools/build_labs.py --config labs/configs/credibom.json
   python labs/tools/build_labs.py --config ... --fixtures DIR --out FILE
@@ -55,6 +60,8 @@ TOOLS = pathlib.Path(__file__).resolve().parent
 LABS_DIR = TOOLS.parent
 TEMPLATE = TOOLS / "template.html"
 WINDOW = "90d"
+MIN_INTERVAL = 1.6          # seconds between API calls; a config can slow it with "min_interval"
+REFRESH_GROUPS = ("mon", "thu")
 
 
 # ─── API clients ──────────────────────────────────────────────────────────────
@@ -116,7 +123,7 @@ def parse_mcp_tool_body(body):
 class TrackerAPI:
     """Client with one pace shared by every thread: the API counts each call (REST and tool calls alike)."""
 
-    def __init__(self, api_key, min_interval=1.6, retries=5, timeout=60):
+    def __init__(self, api_key, min_interval=MIN_INTERVAL, retries=5, timeout=60):
         import requests  # imported here so the tests run without it
         self._session = requests.Session()
         self.api_key = api_key
@@ -1261,7 +1268,7 @@ def _api_for(cfg, fixtures):
     key = os.environ.get(env, "")
     if not key:
         raise ApiError(f"{env} is not set")  # this client fails, the others still build
-    return TrackerAPI(key)
+    return TrackerAPI(key, min_interval=float(cfg.get("min_interval", MIN_INTERVAL)))
 
 
 def main(argv=None):
@@ -1272,11 +1279,20 @@ def main(argv=None):
                     help="the live reports: configs/ -> <slug>/index.html, no Labs badge")
     ap.add_argument("--out", help="output HTML (default <slug>/index.html, or labs/<slug>/index.html)")
     ap.add_argument("--fixtures", help="folder of saved API responses (no key needed)")
+    ap.add_argument("--group", choices=[*REFRESH_GROUPS, "all"], default="all",
+                    help="with --all: build only the configs of this refresh group, plus those without one "
+                         "(default: every config)")
+    ap.add_argument("--only", metavar="PREFIX",
+                    help="with --all: build only the configs whose slug starts with PREFIX (e.g. elcorteingles)")
     args = ap.parse_args(argv)
 
     root = LABS_DIR.parent if args.live else LABS_DIR  # the repo root, or labs/
     if args.all:
         configs = sorted((root / "configs").glob("*.json"))
+        if args.only:
+            configs = [c for c in configs if c.stem.startswith(args.only)]
+            if not configs:
+                ap.error(f"no config slug starts with {args.only!r}")
     elif args.config:
         configs = [pathlib.Path(args.config)]
     else:
@@ -1288,7 +1304,16 @@ def main(argv=None):
         if cfg.get("paused"):
             print(f"{path.stem}: paused, skipped ({cfg.get('paused_reason', 'no reason given')})")
             continue
-        out = pathlib.Path(args.out) if args.out and not args.all else root / path.stem / "index.html"
+        group = cfg.get("refresh_group")
+        if group is not None and group not in REFRESH_GROUPS:
+            # a typo here would otherwise skip the report on every run without a word
+            print(f"FAILED {path.stem}: refresh_group {group!r} is not one of {', '.join(REFRESH_GROUPS)}", flush=True)
+            failures.append(path.stem)
+            continue
+        if args.all and args.group != "all" and group not in (None, args.group):
+            print(f"{path.stem}: skipped, built on the {group} run", flush=True)
+            continue
+        out =pathlib.Path(args.out) if args.out and not args.all else root / path.stem / "index.html"
         try:
             build_report(cfg, _api_for(cfg, args.fixtures), out, live=args.live)
         except Exception as e:  # one client's failure must not stop the others
