@@ -50,7 +50,7 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from urllib.parse import urlparse
 
 BASE_URL = os.environ.get("AIV_API_BASE") or "https://www.aipeekaboo.com/api/v1"
@@ -60,6 +60,28 @@ TOOLS = pathlib.Path(__file__).resolve().parent
 LABS_DIR = TOOLS.parent
 TEMPLATE = TOOLS / "template.html"
 WINDOW = "90d"
+
+
+def since_days(since, today=None):
+    """Days from a config's "data_from" date to today, both counted; None without one."""
+    if not since:
+        return None
+    today = today or datetime.now(timezone.utc).date()
+    return max(1, (today - date.fromisoformat(since)).days + 1)
+
+
+def window_for(since, today=None):
+    """The smallest server-side window that still holds every run since "data_from".
+    The tracker only offers 7, 30 and 90 days, so a window can still reach a little before it."""
+    days = since_days(since, today)
+    if days is None:
+        return WINDOW
+    return "7d" if days <= 7 else "30d" if days <= 30 else WINDOW
+
+
+def keep_date(d, since):
+    """True when a run date (YYYY-MM-DD, or a longer timestamp) is on or after "data_from"."""
+    return not since or (d or "")[:10] >= since
 MIN_INTERVAL = 1.6          # seconds between API calls; a config can slow it with "min_interval"
 REFRESH_GROUPS = ("mon", "thu")
 
@@ -498,7 +520,7 @@ def make_alias(brand_name, tracked_names, tracked_ids=None, brand_domain=""):
     return alias, aliases
 
 
-def process_brand(api, brand, tracked_names=(), tracked_ids=None, max_failed_share=0.2):
+def process_brand(api, brand, tracked_names=(), tracked_ids=None, max_failed_share=0.2, since=None):
     """Fetch and shape one brand's prompt data (upstream logic, see module notes)."""
     brand_id, brand_name, brand_domain = brand["id"], brand["name"], brand.get("domain", "")
     alias, aliases = make_alias(brand_name, tracked_names, tracked_ids, brand_domain)
@@ -534,7 +556,8 @@ def process_brand(api, brand, tracked_names=(), tracked_ids=None, max_failed_sha
         if (body.get("summary") or {}).get("truncated"):
             capped.append({"id": prompt_id, "text": prompt_text})
         # Newest first, so the first entry seen per model is its latest result.
-        history = sorted(body.get("history") or [], key=lambda e: e.get("date") or "", reverse=True)
+        history = sorted((e for e in body.get("history") or [] if keep_date(e.get("date"), since)),
+                         key=lambda e: e.get("date") or "", reverse=True)
 
         models_data, scores, mentions_count, raw_entries = {}, [], 0, []
         for entry in history:
@@ -738,10 +761,12 @@ OFFICIAL_ENDPOINTS = [
 ]
 
 
-def fetch_official(api, brand_id):
+def fetch_official(api, brand_id, since=None):
     """Brand-level endpoints. A failure here costs a card, never the report."""
     out, failed = {}, []
     for key, suffix, params in OFFICIAL_ENDPOINTS:
+        if params and since:
+            params = {**params, "time_range": window_for(since)}
         try:
             body = api.get(f"/brands/{brand_id}{suffix}", params)
             out[key] = body.get("data") if isinstance(body, dict) else None
@@ -749,6 +774,11 @@ def fetch_official(api, brand_id):
             print(f"    warning: {key}: {e}", flush=True)
             out[key] = None
             failed.append(key)
+    ts = out.get("timeseries")
+    if since and isinstance(ts, dict):
+        for s in [ts.get("brand")] + list(ts.get("competitors") or []):
+            if isinstance(s, dict) and isinstance(s.get("series"), list):
+                s["series"] = [p for p in s["series"] if not isinstance(p, dict) or keep_date(p.get("date"), since)]
     snapshot = out.pop("snapshot") or {}
     out["traffic"] = snapshot.get("traffic") if isinstance(snapshot, dict) else None
     if isinstance(out.get("visibility"), dict):
@@ -897,20 +927,21 @@ def parse_cited_urls(raw):
     return {"window": _window(o.get("window")), "totalUrls": _num(totals.get("totalUrls")), "urls": urls}
 
 
-def fetch_insights(api, brand_id):
+def fetch_insights(api, brand_id, since=None):
     """Three more calls per brand: did the score really move, and which sites and pages the AIs cite.
     A failure costs a section, never the report. A brand the tracker has nothing for yet (a 404 from the
     what-moved route, or a tool saying so) just has no section. A 404 from the tool server itself is a
     failure: it would mean the endpoint moved, for every brand."""
+    days = 7 if (since_days(since) or INSIGHT_DAYS + 1) <= 7 else INSIGHT_DAYS
     jobs = [
         ("whatMoved", "what moved",
-         lambda: (_o(api.get(f"/brands/{brand_id}/what-moved", {"days": INSIGHT_DAYS})) or {}).get("data"),
+         lambda: (_o(api.get(f"/brands/{brand_id}/what-moved", {"days": days})) or {}).get("data"),
          parse_what_moved, True),
         ("topSources", "citing sites",
-         lambda: api.mcp_tool("list_top_sources", {"brandId": brand_id, "days": INSIGHT_DAYS, "limit": INSIGHT_LIMIT}),
+         lambda: api.mcp_tool("list_top_sources", {"brandId": brand_id, "days": days, "limit": INSIGHT_LIMIT}),
          parse_top_sources, False),
         ("citedUrls", "cited pages",
-         lambda: api.mcp_tool("list_cited_urls", {"brandId": brand_id, "days": INSIGHT_DAYS, "limit": INSIGHT_LIMIT}),
+         lambda: api.mcp_tool("list_cited_urls", {"brandId": brand_id, "days": days, "limit": INSIGHT_LIMIT}),
          parse_cited_urls, False),
     ]
     out, failed = {}, []
@@ -1187,6 +1218,10 @@ def render(template_text, brands, title, D, DURL, DCAT, COMP, BRAND_CFG, RAW, LA
 
 def build_report(cfg, api, out_path, template_path=TEMPLATE, live=False):
     brands = cfg["brands"]
+    since = cfg.get("data_from")  # "YYYY-MM-DD": runs before it are left out (e.g. a wrong-language setup)
+    if since:
+        date.fromisoformat(since)  # a typo fails this report loudly instead of building from all runs
+        print(f"  data from {since} (server window {window_for(since)})", flush=True)
     D = {"prompts": {}, "citations": {}, "competitors": {}, "sentiment": {}, "modelCitations": {}}
     DURL, DCAT, COMP, BRAND_CFG, RAW, LABS = {}, {}, {}, {}, {}, {}
 
@@ -1194,16 +1229,16 @@ def build_report(cfg, api, out_path, template_path=TEMPLATE, live=False):
         name, key = b["name"], b["key"]
         print(f"\n== {name}", flush=True)
         print("  official scores...", flush=True)
-        official, failed = fetch_official(api, b["id"])
+        official, failed = fetch_official(api, b["id"], since)
         print("  30-day verdict and citation details...", flush=True)
-        insights, failed_insights = fetch_insights(api, b["id"])
+        insights, failed_insights = fetch_insights(api, b["id"], since)
         api_list =[c for c in ((official.get("competitors") or {}).get("competitors") or []) if c.get("name")]
         data = process_brand(api, b, [c["name"] for c in api_list],
-                             {c["id"]: c["name"] for c in api_list if c.get("id")})
+                             {c["id"]: c["name"] for c in api_list if c.get("id")}, since=since)
         raw_prompts = data["raw_history"]["prompts"]
         print(f"  fan-out searches for {len(raw_prompts)} prompts...", flush=True)
         fan = fetch_fanout(api, b["id"], [p["id"] for p in raw_prompts])
-        queries = compact_fanout(fan["queries"], raw_prompts)
+        queries = [q for q in compact_fanout(fan["queries"], raw_prompts) if keep_date(q["d"], since)]
         kmap = model_key_map(raw_prompts)
         fan_models = sorted({kmap.get((s.get("model") or "").lower(), (s.get("model") or "").lower())
                              for s in fan["supported"]} | {q["m"] for q in queries})

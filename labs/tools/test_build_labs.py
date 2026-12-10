@@ -778,3 +778,33 @@ def test_fixture_api_serves_the_new_endpoints(tmp_path):
     api = bl.FixtureAPI(tmp_path)
     out, failed = bl.fetch_insights(api, BID)
     assert out["whatMoved"] and out["topSources"] and failed == ["cited pages"]  # no cited-urls.json saved
+
+
+def test_data_from_leaves_out_older_runs():
+    data = bl.process_brand(FakeAPI(brand_routes()), {"id": BID, "name": "Acme"}, since="2026-09-28")
+    assert [e["rid"] for e in data["raw_history"]["prompts"][0]["entries"]] == ["r3", "r2"]
+    assert data["prompts"][0]["totalRuns"] == 2
+    assert data["raw_history"]["runDates"] == ["2026-09-28", "2026-10-03"]
+
+
+def test_window_for_picks_the_smallest_window_holding_data_from():
+    from datetime import date
+    today = date(2026, 12, 10)
+    assert bl.window_for(None, today) == "90d"
+    assert bl.window_for("2026-12-08", today) == "7d"
+    assert bl.window_for("2026-12-04", today) == "7d"
+    assert bl.window_for("2026-12-03", today) == "30d"
+    assert bl.window_for("2026-08-01", today) == "90d"
+
+
+def test_fetch_official_cuts_the_daily_series_at_data_from():
+    routes = {f"/brands/{BID}{s}": {"data": {}} for s in ("/visibility", "/visibility/by-model", "/competitors", "/snapshot")}
+    routes[f"/brands/{BID}/visibility/timeseries"] = {"data": {
+        "brand": {"series": [{"date": "2026-12-01", "score": 5}, {"date": "2026-12-08", "score": 9}]},
+        "competitors": [{"name": "R", "series": [{"date": "2026-11-24", "score": 1}, {"date": "2026-12-09", "score": 2}]}]}}
+    api = FakeAPI(routes)
+    out, failed = bl.fetch_official(api, BID, since="2026-12-08")
+    assert failed == []
+    assert [p["date"] for p in out["timeseries"]["brand"]["series"]] == ["2026-12-08"]
+    assert [p["date"] for p in out["timeseries"]["competitors"][0]["series"]] == ["2026-12-09"]
+    assert {p.get("time_range") for _, p in api.seen if p} == {bl.window_for("2026-12-08")}
