@@ -17,6 +17,7 @@ Index of all reports: https://gregunik.github.io/ai-visibility/tasks/
 | ERA Imobiliária | https://gregunik.github.io/ai-visibility/era/ | ✅ auto |
 | Leroy Merlin | https://gregunik.github.io/ai-visibility/leroymerlin/ | ✅ auto (main account since 2026-10-12) |
 | REDUNIQ | https://gregunik.github.io/ai-visibility/reduniq/ | ✅ auto |
+| RESSA | https://gregunik.github.io/ai-visibility/ressa/ | ✅ auto |
 | The Tool Ranch | https://gregunik.github.io/ai-visibility/toolranch/ | ✅ auto |
 | UniK SEO | https://gregunik.github.io/ai-visibility/unikseo/ | ✅ auto |
 | Visitmadeira | https://gregunik.github.io/ai-visibility/visitmadeira/ | ⏸ paused — brand deleted from the tracking platform |
